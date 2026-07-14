@@ -45,13 +45,9 @@ async def to_code(config):
     cg.add(var.set_ifeel_interval(config[CONF_IFEEL_INTERVAL]))
     cg.add(var.set_supports_heat(config[CONF_SUPPORTS_HEAT]))
 
-    # v2.8.6 (2023) predates the ESP32 Arduino core 3.x timer API; master has
-    # the compatibility fixes. Pinned to a specific commit for reproducibility.
-    cg.add_library(
-        "IRremoteESP8266",
-        None,
-        "https://github.com/crankyoldgit/IRremoteESP8266.git#ab8a74d79d98d05874a944144c504db36e1f6584",
-    )
+    # v2.9.0 (Jan 2026) is the first release with ESP32 Arduino core 3.x support
+    # (the timer API changed; v2.8.6 from 2023 does not build on core 3.x).
+    cg.add_library("crankyoldgit/IRremoteESP8266", "2.9.0")
     cg.add_build_flag("-D_IR_ENABLE_DEFAULT_=false")
     cg.add_build_flag("-DSEND_ARGO=true")
     cg.add_build_flag("-DDECODE_ARGO=true")

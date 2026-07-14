@@ -1,5 +1,7 @@
 #include "argo_wrem3.h"
 #include "esphome/core/log.h"
+#include "esphome/core/macros.h"
+#include "esphome/core/version.h"
 
 namespace esphome {
 namespace argo_wrem3 {
@@ -60,19 +62,31 @@ void ArgoWrem3Climate::dump_config() {
 
 climate::ClimateTraits ArgoWrem3Climate::traits() {
   auto traits = climate::ClimateTraits();
+  // ESPHome 2026.5.0 removed set_supports_current_temperature() in favour of
+  // feature flags; older versions only have the setter. Support both.
+#if defined(ESPHOME_VERSION_CODE) && ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 5, 0)
+  if (this->sensor_ != nullptr)
+    traits.add_feature_flags(climate::CLIMATE_SUPPORTS_CURRENT_TEMPERATURE);
+#else
   traits.set_supports_current_temperature(this->sensor_ != nullptr);
+#endif
   traits.set_visual_min_temperature(kArgoMinTemp);
   traits.set_visual_max_temperature(kArgoMaxTemp);
   traits.set_visual_target_temperature_step(1.0f);
   traits.set_visual_current_temperature_step(0.1f);
 
-  std::set<climate::ClimateMode> modes = {
-      climate::CLIMATE_MODE_OFF,      climate::CLIMATE_MODE_COOL,
-      climate::CLIMATE_MODE_DRY,      climate::CLIMATE_MODE_FAN_ONLY,
-      climate::CLIMATE_MODE_HEAT_COOL};
-  if (this->supports_heat_)
-    modes.insert(climate::CLIMATE_MODE_HEAT);
-  traits.set_supported_modes(modes);
+  // Braced-init-lists construct either a std::set (ESPHome <= 2025.x) or the
+  // newer ClimateModeMask/FiniteSetMask (ESPHome >= 2026.x) — compatible with
+  // both. Heat is only offered for units that actually support it.
+  if (this->supports_heat_) {
+    traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
+                                climate::CLIMATE_MODE_DRY, climate::CLIMATE_MODE_FAN_ONLY,
+                                climate::CLIMATE_MODE_HEAT_COOL, climate::CLIMATE_MODE_HEAT});
+  } else {
+    traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
+                                climate::CLIMATE_MODE_DRY, climate::CLIMATE_MODE_FAN_ONLY,
+                                climate::CLIMATE_MODE_HEAT_COOL});
+  }
 
   traits.set_supported_fan_modes({climate::CLIMATE_FAN_AUTO, climate::CLIMATE_FAN_LOW,
                                   climate::CLIMATE_FAN_MEDIUM, climate::CLIMATE_FAN_HIGH});

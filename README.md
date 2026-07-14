@@ -84,6 +84,10 @@ button:
 - The component drives the IR pins directly via IRremoteESP8266 — do **not**
   configure `remote_transmitter` / `remote_receiver` on the same pins.
 - Requires the Arduino framework (`esp32: framework: type: arduino`).
+- Compatible with current ESPHome (verified on **2026.6.5**) as well as older
+  releases — a version guard picks the right climate-traits API automatically.
+  Pulls in IRremoteESP8266 v2.9.0, the first release that builds on the
+  ESP32 Arduino core 3.x.
 
 ## License
 

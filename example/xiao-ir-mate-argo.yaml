@@ -5,6 +5,10 @@
 # IR Mate pinout (Seeed wiki):
 #   D1 / GPIO3 = IR emitter (3x LED, 360°)
 #   D2 / GPIO4 = IR receiver
+#
+# NOTE: the esp32: block must be taken over completely — ESPHome 2026.x
+# defaults to the ESP-IDF framework, but IRremoteESP8266 needs Arduino.
+# After changing the framework, use "Clean Build Files" once.
 
 esphome:
   name: xiao-ir-mate
@@ -16,7 +20,9 @@ esp32:
   framework:
     type: arduino
 
+# DEBUG (the default) shows the component's send/receive frame logs.
 logger:
+  level: DEBUG
 
 api:
 
@@ -31,6 +37,24 @@ external_components:
   - source: github://Bastelix-Lab/esphome-argo-wrem3
     components: [argo_wrem3]
 
+# IR output — the ESP32 RMT peripheral generates the 38 kHz frames in
+# hardware, unaffected by WiFi/API interrupt load.
+remote_transmitter:
+  id: ir_tx
+  pin: GPIO3
+  carrier_duty_percent: 50%
+  non_blocking: true  # remove this line on ESPHome < 2026 (option did not exist yet)
+
+# IR input — receives the original remote for state sync (and hears the
+# device's own transmissions as an echo, which conveniently confirms TX).
+remote_receiver:
+  id: ir_rx
+  pin:
+    number: GPIO4
+    inverted: true
+    mode: input_pullup
+  # dump: raw   # uncomment to debug raw IR timings
+
 # Room temperature from Home Assistant, used as current temperature
 # and for the periodic iFeel reports to the A/C.
 sensor:
@@ -42,11 +66,13 @@ climate:
   - platform: argo_wrem3
     id: argo_ac
     name: "Argo Ulisse 13"
-    transmitter_pin: 3
-    receiver_pin: 4
+    transmitter_id: ir_tx
+    receiver_id: ir_rx
     sensor: room_temp
     ifeel: true
     ifeel_interval: 150s
+    # supports_heat: true   # for units with heat mode (U13: no)
+    # supports_dry: true    # for units with dry mode (U13: no)
 
 # One-shot setup action: limit ECO-mode power input to 30 % (parameter P12).
 button:

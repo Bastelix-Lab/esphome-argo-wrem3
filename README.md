@@ -7,15 +7,20 @@ conditioners using the WREM-3 remote** (e.g. **Argo Ulisse 13 DCI ECO**).
 Built and tested on the [Seeed Studio XIAO IR Mate](https://wiki.seeedstudio.com/XIAO_IR_Mate_Smart_IR_Remote/)
 (XIAO ESP32-C3), but any board with an IR LED and a 38 kHz IR receiver works.
 
-The IR protocol implementation comes from the excellent
+The WREM-3 protocol implementation comes from the excellent
 [crankyoldgit/IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266)
-library (`IRArgoAC_WREM3`); this component wraps it as a native ESPHome
-climate platform.
+library (`IRArgoAC_WREM3`), used purely as a byte-level frame encoder/decoder.
+The IR pulses themselves are sent and received through ESPHome's native
+`remote_transmitter` / `remote_receiver`, which drive the **ESP32 RMT
+peripheral** — the 38 kHz timing is generated in hardware and stays accurate
+regardless of WiFi/API interrupt load (software bit-banging is unreliable on
+single-core chips like the ESP32-C3).
 
 ## Features
 
-- **Climate entity**: power, mode (cool / dry / fan-only / auto, optionally
-  heat), target temperature (10–32 °C), fan speed (auto / low / medium / high)
+- **Climate entity**: power, mode (cool / fan-only / auto, optionally heat
+  and dry), target temperature (10–32 °C), fan speed (auto / low / medium /
+  high)
 - **Presets**: `boost` (Turbo) and `eco` (ECO mode)
 - **iFeel**: periodically reports a Home Assistant temperature sensor to the
   A/C, so the unit regulates on the actual room temperature
@@ -31,6 +36,18 @@ external_components:
   - source: github://Bastelix-Lab/esphome-argo-wrem3
     components: [argo_wrem3]
 
+remote_transmitter:
+  id: ir_tx
+  pin: GPIO3            # IR LED
+  carrier_duty_percent: 50%
+
+remote_receiver:
+  id: ir_rx
+  pin:
+    number: GPIO4       # IR receiver
+    inverted: true
+    mode: input_pullup
+
 sensor:
   - platform: homeassistant
     id: room_temp
@@ -40,8 +57,8 @@ climate:
   - platform: argo_wrem3
     id: argo_ac
     name: "Argo Ulisse 13"
-    transmitter_pin: 3   # IR LED
-    receiver_pin: 4      # IR receiver (optional, enables state sync)
+    transmitter_id: ir_tx
+    receiver_id: ir_rx   # optional, enables state sync
     sensor: room_temp    # optional, current temperature + iFeel source
     ifeel: true
     ifeel_interval: 150s
@@ -54,12 +71,13 @@ complete configuration for the XIAO IR Mate.
 
 | Option | Required | Default | Description |
 |---|---|---|---|
-| `transmitter_pin` | yes | — | GPIO of the IR LED |
-| `receiver_pin` | no | — | GPIO of the IR receiver; enables state sync from the original remote |
+| `transmitter_id` | no* | auto | ID of the `remote_transmitter` to send through (*required if more than one exists) |
+| `receiver_id` | no | — | ID of a `remote_receiver`; enables state sync from the original remote |
 | `sensor` | no | — | ESPHome sensor used as current temperature and iFeel source |
 | `ifeel` | no | `false` | Enable periodic iFeel room-temperature reports |
 | `ifeel_interval` | no | `150s` | Interval between iFeel reports |
 | `supports_heat` | no | `false` | Expose the heat mode (only for Argo models that support it) |
+| `supports_dry` | no | `false` | Expose the dry mode (only for Argo models that support it) |
 
 ### Sending config parameters (e.g. P12)
 
@@ -81,13 +99,16 @@ button:
 - IR is one-way: the A/C never reports back. State sync only works when the
   original remote is used **within line of sight of the IR receiver**.
   Changes made directly on the unit are not picked up.
-- The component drives the IR pins directly via IRremoteESP8266 — do **not**
-  configure `remote_transmitter` / `remote_receiver` on the same pins.
-- Requires the Arduino framework (`esp32: framework: type: arduino`).
-- Compatible with current ESPHome (verified on **2026.6.5**) as well as older
-  releases — a version guard picks the right climate-traits API automatically.
-  Pulls in IRremoteESP8266 v2.9.0, the first release that builds on the
-  ESP32 Arduino core 3.x.
+- With a receiver configured, the device also hears its **own transmissions**
+  — a `Received AC_CONTROL frame` log line right after sending is the echo
+  and conveniently confirms that both TX and RX work.
+- Requires the Arduino framework — ESPHome 2026.x defaults to ESP-IDF, so the
+  `esp32:` block must contain `framework: type: arduino` (run
+  "Clean Build Files" once after changing it).
+- Compatible with current ESPHome (verified on **2026.7.0** and **2026.6.5**)
+  as well as older releases (verified on **2025.7.5**) — a version guard picks
+  the right climate-traits API automatically. Pulls in IRremoteESP8266 v2.9.0,
+  the first release that builds on the ESP32 Arduino core 3.x.
 
 ## License
 

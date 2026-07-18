@@ -8,14 +8,23 @@ namespace argo_wrem3 {
 
 static const char *const TAG = "argo_wrem3";
 
-void ArgoWrem3Climate::setup() {
-  this->ac_ = new IRArgoAC_WREM3(this->tx_pin_);  // NOLINT
-  this->ac_->begin();
+// Argo IR timings, taken from IRremoteESP8266 ir_Argo.cpp (v2.9.0).
+// Frames are sent LSB-first per byte; WREM-3 requires the trailing footer mark.
+static const uint16_t ARGO_HDR_MARK = 6400;
+static const uint16_t ARGO_HDR_SPACE = 3300;
+static const uint16_t ARGO_BIT_MARK = 400;
+static const uint16_t ARGO_ONE_SPACE = 2200;
+static const uint16_t ARGO_ZERO_SPACE = 900;
+static const uint32_t ARGO_FREQUENCY = 38000;
 
-  if (this->has_rx_) {
-    this->recv_ = new IRrecv(this->rx_pin_, 1024, 50, true);  // NOLINT
-    this->recv_->enableIRIn();
-  }
+// Largest frame we ever need to decode: WREM-2 AC control (12 bytes); the
+// WREM-3 frames are 2 (iFeel), 4 (config), 6 (AC control) or 9 (timer) bytes.
+static const uint16_t ARGO_MAX_BYTES = kArgoStateLength;
+
+void ArgoWrem3Climate::setup() {
+  // The pin is a dummy: begin() is never called, so the library never touches
+  // any GPIO. It only serves as the WREM-3 frame encoder/decoder.
+  this->ac_ = new IRArgoAC_WREM3(255);  // NOLINT
 
   if (this->sensor_ != nullptr) {
     this->sensor_->add_on_state_callback([this](float state) {
@@ -41,22 +50,13 @@ void ArgoWrem3Climate::setup() {
   }
 }
 
-void ArgoWrem3Climate::loop() {
-  if (this->recv_ != nullptr)
-    this->handle_received_();
-}
-
 void ArgoWrem3Climate::dump_config() {
   ESP_LOGCONFIG(TAG, "Argo WREM-3 Climate:");
-  ESP_LOGCONFIG(TAG, "  Transmitter pin: GPIO%u", this->tx_pin_);
-  if (this->has_rx_) {
-    ESP_LOGCONFIG(TAG, "  Receiver pin: GPIO%u (state sync enabled)", this->rx_pin_);
-  } else {
-    ESP_LOGCONFIG(TAG, "  Receiver: disabled");
-  }
+  ESP_LOGCONFIG(TAG, "  TX: via remote_transmitter (RMT)");
   ESP_LOGCONFIG(TAG, "  iFeel reports: %s (interval: %u ms)", YESNO(this->ifeel_),
                 this->ifeel_interval_);
   ESP_LOGCONFIG(TAG, "  Heat mode: %s", YESNO(this->supports_heat_));
+  ESP_LOGCONFIG(TAG, "  Dry mode: %s", YESNO(this->supports_dry_));
   this->dump_traits_(TAG);
 }
 
@@ -77,15 +77,24 @@ climate::ClimateTraits ArgoWrem3Climate::traits() {
 
   // Braced-init-lists construct either a std::set (ESPHome <= 2025.x) or the
   // newer ClimateModeMask/FiniteSetMask (ESPHome >= 2026.x) — compatible with
-  // both. Heat is only offered for units that actually support it.
-  if (this->supports_heat_) {
+  // both. Heat and Dry are only offered for units that actually support them
+  // (the Ulisse 13 DCI ECO has neither). The unit's "Auto" mode is exposed as
+  // CLIMATE_MODE_AUTO so the HA card labels it "Auto" like the remote does.
+  if (this->supports_heat_ && this->supports_dry_) {
     traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
                                 climate::CLIMATE_MODE_DRY, climate::CLIMATE_MODE_FAN_ONLY,
-                                climate::CLIMATE_MODE_HEAT_COOL, climate::CLIMATE_MODE_HEAT});
+                                climate::CLIMATE_MODE_AUTO, climate::CLIMATE_MODE_HEAT});
+  } else if (this->supports_heat_) {
+    traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
+                                climate::CLIMATE_MODE_FAN_ONLY, climate::CLIMATE_MODE_AUTO,
+                                climate::CLIMATE_MODE_HEAT});
+  } else if (this->supports_dry_) {
+    traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
+                                climate::CLIMATE_MODE_DRY, climate::CLIMATE_MODE_FAN_ONLY,
+                                climate::CLIMATE_MODE_AUTO});
   } else {
     traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
-                                climate::CLIMATE_MODE_DRY, climate::CLIMATE_MODE_FAN_ONLY,
-                                climate::CLIMATE_MODE_HEAT_COOL});
+                                climate::CLIMATE_MODE_FAN_ONLY, climate::CLIMATE_MODE_AUTO});
   }
 
   traits.set_supported_fan_modes({climate::CLIMATE_FAN_AUTO, climate::CLIMATE_FAN_LOW,
@@ -126,6 +135,7 @@ void ArgoWrem3Climate::transmit_state_() {
     case climate::CLIMATE_MODE_FAN_ONLY:
       this->ac_->setMode(argoMode_t::FAN);
       break;
+    case climate::CLIMATE_MODE_AUTO:
     case climate::CLIMATE_MODE_HEAT_COOL:
       this->ac_->setMode(argoMode_t::AUTO);
       break;
@@ -160,22 +170,39 @@ void ArgoWrem3Climate::transmit_state_() {
   this->ac_->setMax(boost);
   this->ac_->setEco(eco);
 
+  // Always keep the unit's status LED on — the protocol sends the light flag
+  // with every frame and the library default (off) would switch the LED off.
+  this->ac_->setLight(true);
+
   this->ac_->setiFeel(this->ifeel_);
   if (this->sensor_ != nullptr && !std::isnan(this->current_temperature)) {
     this->ac_->setSensorTemp(static_cast<uint8_t>(roundf(this->current_temperature)));
   }
 
-  ESP_LOGD(TAG, "Sending AC_CONTROL: %s", this->ac_->toString().c_str());
+  ESP_LOGI(TAG, "Sending AC_CONTROL: %s", this->ac_->toString().c_str());
   this->send_frame_();
 }
 
 void ArgoWrem3Climate::send_frame_() {
-  // Pause the receiver while transmitting so we don't decode our own signal.
-  if (this->recv_ != nullptr)
-    this->recv_->disableIRIn();
-  this->ac_->send();
-  if (this->recv_ != nullptr)
-    this->recv_->enableIRIn();
+  const uint8_t *state = this->ac_->getRaw();  // also fixes up the checksum
+  uint16_t nbytes = this->ac_->getRawByteLength();
+
+  auto call = this->transmitter_->transmit();
+  auto *data = call.get_data();
+  data->set_carrier_frequency(ARGO_FREQUENCY);
+  data->reserve(2 + nbytes * 8 * 2 + 1);
+  data->item(ARGO_HDR_MARK, ARGO_HDR_SPACE);
+  for (uint16_t i = 0; i < nbytes; i++) {
+    for (uint8_t bit = 0; bit < 8; bit++) {  // LSB first
+      if (state[i] & (1 << bit)) {
+        data->item(ARGO_BIT_MARK, ARGO_ONE_SPACE);
+      } else {
+        data->item(ARGO_BIT_MARK, ARGO_ZERO_SPACE);
+      }
+    }
+  }
+  data->mark(ARGO_BIT_MARK);  // WREM-3 footer
+  call.perform();
 }
 
 void ArgoWrem3Climate::send_ifeel_now() {
@@ -186,7 +213,7 @@ void ArgoWrem3Climate::send_ifeel_now() {
   float temp = this->sensor_->state;
   this->ac_->setMessageType(argoIrMessageType_t::IFEEL_TEMP_REPORT);
   this->ac_->setSensorTemp(static_cast<uint8_t>(roundf(temp)));
-  ESP_LOGD(TAG, "Sending iFeel report: %.1f °C", temp);
+  ESP_LOGI(TAG, "Sending iFeel report: %.1f °C", temp);
   this->send_frame_();
 }
 
@@ -215,33 +242,84 @@ void ArgoWrem3Climate::send_config(uint8_t param, uint8_t value) {
   this->send_frame_();
 }
 
-void ArgoWrem3Climate::handle_received_() {
-  if (!this->recv_->decode(&this->results_))
-    return;
-
-  if (this->results_.decode_type == decode_type_t::ARGO) {
-    uint16_t nbytes = this->results_.bits / 8;
-    if (IRArgoAC_WREM3::isValidWrem3Message(this->results_.state, this->results_.bits, true)) {
-      auto msg_type = IRArgoAC_WREM3::getMessageType(this->results_.state, nbytes);
-      if (msg_type == argoIrMessageType_t::AC_CONTROL) {
-        ESP_LOGD(TAG, "Received AC_CONTROL from original remote");
-        this->publish_from_remote_(this->results_.state, nbytes);
-      } else {
-        ESP_LOGD(TAG, "Received WREM-3 message type %u (ignored)",
-                 static_cast<unsigned>(msg_type));
-      }
-    } else {
-      ESP_LOGD(TAG, "Received ARGO frame that is not a valid WREM-3 message (WREM-2?)");
-    }
+bool ArgoWrem3Climate::on_receive(remote_base::RemoteReceiveData data) {
+  uint8_t bytes[ARGO_MAX_BYTES];
+  uint16_t nbytes = 0;
+  // IR receiver modules are active-low; depending on the pin's inverted:
+  // setting the capture arrives in either polarity — try both.
+  if (!this->decode_frame_(data.get_raw_data(), false, bytes, &nbytes) &&
+      !this->decode_frame_(data.get_raw_data(), true, bytes, &nbytes)) {
+    return false;
   }
 
-  this->recv_->resume();
+  if (!IRArgoAC_WREM3::isValidWrem3Message(bytes, nbytes * 8, true)) {
+    ESP_LOGD(TAG, "Received Argo-like frame that is not a valid WREM-3 message (%u bytes)",
+             nbytes);
+    return false;
+  }
+
+  auto msg_type = IRArgoAC_WREM3::getMessageType(bytes, nbytes);
+  if (msg_type == argoIrMessageType_t::AC_CONTROL) {
+    ESP_LOGI(TAG, "Received AC_CONTROL frame (original remote or own echo)");
+    this->publish_from_remote_(bytes, nbytes);
+  } else {
+    ESP_LOGD(TAG, "Received WREM-3 message type %u (ignored)", static_cast<unsigned>(msg_type));
+  }
+  return true;
+}
+
+bool ArgoWrem3Climate::decode_frame_(const remote_base::RawTimings &raw, bool invert,
+                                     uint8_t *bytes, uint16_t *nbytes) {
+  const int32_t sign = invert ? -1 : 1;
+  const size_t n = raw.size();
+  // Generous matching windows (receiver modules stretch marks by ~100 µs):
+  auto is_mark = [&](size_t i, uint32_t min_us, uint32_t max_us) {
+    int32_t v = raw[i] * sign;
+    return v > 0 && (uint32_t) v >= min_us && (uint32_t) v <= max_us;
+  };
+  auto is_space = [&](size_t i, uint32_t min_us, uint32_t max_us) {
+    int32_t v = raw[i] * sign;
+    return v < 0 && (uint32_t) (-v) >= min_us && (uint32_t) (-v) <= max_us;
+  };
+
+  // Find the header: mark ~6400 followed by space ~3300.
+  size_t i = 0;
+  while (i + 1 < n && !(is_mark(i, 4800, 8500) && is_space(i + 1, 2300, 4500)))
+    i++;
+  if (i + 1 >= n)
+    return false;
+  i += 2;
+
+  memset(bytes, 0, ARGO_MAX_BYTES);
+  uint16_t bit = 0;
+  const uint16_t max_bits = ARGO_MAX_BYTES * 8;
+  while (i < n && bit < max_bits) {
+    if (!is_mark(i, 150, 750))
+      break;
+    if (i + 1 >= n)
+      break;  // trailing footer mark, capture ends here
+    if (is_space(i + 1, 1400, 3200)) {
+      bytes[bit / 8] |= 1 << (bit % 8);  // LSB first
+    } else if (is_space(i + 1, 450, 1399)) {
+      // zero bit
+    } else {
+      break;  // footer mark followed by the inter-frame gap
+    }
+    bit++;
+    i += 2;
+  }
+
+  // Smallest WREM-3 frame is the 2-byte iFeel report; length must be whole bytes.
+  if (bit < 16 || bit % 8 != 0)
+    return false;
+  *nbytes = bit / 8;
+  return true;
 }
 
 void ArgoWrem3Climate::publish_from_remote_(const uint8_t *state, uint16_t length) {
-  IRArgoAC_WREM3 decoder(this->tx_pin_);  // decode helper only, never sends
+  IRArgoAC_WREM3 decoder(255);  // dummy pin — decode helper only, never sends
   decoder.setRaw(state, length);
-  ESP_LOGD(TAG, "Remote state: %s", decoder.toString().c_str());
+  ESP_LOGI(TAG, "Remote state: %s", decoder.toString().c_str());
 
   if (!decoder.getPower()) {
     this->mode = climate::CLIMATE_MODE_OFF;
@@ -254,14 +332,17 @@ void ArgoWrem3Climate::publish_from_remote_(const uint8_t *state, uint16_t lengt
         this->mode = climate::CLIMATE_MODE_HEAT;
         break;
       case argoMode_t::DRY:
-        this->mode = climate::CLIMATE_MODE_DRY;
+        // A unit without dry mode never sees DRY from its own remote; map it
+        // to fan-only just in case so HA is not fed an unsupported mode.
+        this->mode = this->supports_dry_ ? climate::CLIMATE_MODE_DRY
+                                         : climate::CLIMATE_MODE_FAN_ONLY;
         break;
       case argoMode_t::FAN:
         this->mode = climate::CLIMATE_MODE_FAN_ONLY;
         break;
       case argoMode_t::AUTO:
       default:
-        this->mode = climate::CLIMATE_MODE_HEAT_COOL;
+        this->mode = climate::CLIMATE_MODE_AUTO;
         break;
     }
   }

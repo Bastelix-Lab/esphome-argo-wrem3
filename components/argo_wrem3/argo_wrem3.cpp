@@ -38,6 +38,10 @@ void ArgoWrem3Climate::setup() {
   auto restore = this->restore_state_();
   if (restore.has_value()) {
     restore->apply(this);
+    // States saved by firmware builds that still exposed CLIMATE_MODE_AUTO
+    // must map onto the mode advertised in the traits today.
+    if (this->mode == climate::CLIMATE_MODE_AUTO)
+      this->mode = climate::CLIMATE_MODE_HEAT_COOL;
   } else {
     this->mode = climate::CLIMATE_MODE_OFF;
     this->target_temperature = 24;
@@ -79,22 +83,24 @@ climate::ClimateTraits ArgoWrem3Climate::traits() {
   // newer ClimateModeMask/FiniteSetMask (ESPHome >= 2026.x) — compatible with
   // both. Heat and Dry are only offered for units that actually support them
   // (the Ulisse 13 DCI ECO has neither). The unit's "Auto" mode is exposed as
-  // CLIMATE_MODE_AUTO so the HA card labels it "Auto" like the remote does.
+  // CLIMATE_MODE_HEAT_COOL, not CLIMATE_MODE_AUTO: HA treats "auto" as
+  // schedule-driven and its thermostat card hides the target-temperature dial
+  // in that mode, while "heat_cool" keeps the temperature adjustable.
   if (this->supports_heat_ && this->supports_dry_) {
     traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
                                 climate::CLIMATE_MODE_DRY, climate::CLIMATE_MODE_FAN_ONLY,
-                                climate::CLIMATE_MODE_AUTO, climate::CLIMATE_MODE_HEAT});
+                                climate::CLIMATE_MODE_HEAT_COOL, climate::CLIMATE_MODE_HEAT});
   } else if (this->supports_heat_) {
     traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
-                                climate::CLIMATE_MODE_FAN_ONLY, climate::CLIMATE_MODE_AUTO,
+                                climate::CLIMATE_MODE_FAN_ONLY, climate::CLIMATE_MODE_HEAT_COOL,
                                 climate::CLIMATE_MODE_HEAT});
   } else if (this->supports_dry_) {
     traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
                                 climate::CLIMATE_MODE_DRY, climate::CLIMATE_MODE_FAN_ONLY,
-                                climate::CLIMATE_MODE_AUTO});
+                                climate::CLIMATE_MODE_HEAT_COOL});
   } else {
     traits.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_COOL,
-                                climate::CLIMATE_MODE_FAN_ONLY, climate::CLIMATE_MODE_AUTO});
+                                climate::CLIMATE_MODE_FAN_ONLY, climate::CLIMATE_MODE_HEAT_COOL});
   }
 
   traits.set_supported_fan_modes({climate::CLIMATE_FAN_AUTO, climate::CLIMATE_FAN_LOW,
@@ -342,7 +348,7 @@ void ArgoWrem3Climate::publish_from_remote_(const uint8_t *state, uint16_t lengt
         break;
       case argoMode_t::AUTO:
       default:
-        this->mode = climate::CLIMATE_MODE_AUTO;
+        this->mode = climate::CLIMATE_MODE_HEAT_COOL;
         break;
     }
   }

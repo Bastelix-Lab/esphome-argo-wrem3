@@ -18,9 +18,11 @@ single-core chips like the ESP32-C3).
 
 ## Features
 
-- **Climate entity**: power, mode (cool / fan-only / auto, optionally heat
-  and dry), target temperature (10–32 °C), fan speed (auto / low / medium /
-  high)
+- **Climate entity**: power, mode (cool / fan-only / heat_cool, optionally
+  heat and dry), target temperature (10–32 °C), fan speed (auto / low /
+  medium / high). The unit's "Auto" mode is exposed as `heat_cool` — HA's
+  thermostat card hides the target-temperature dial for `auto` (it treats
+  that as schedule-driven), while `heat_cool` keeps it adjustable.
 - **Presets**: `boost` (Turbo) and `eco` (ECO mode)
 - **iFeel**: periodically reports a Home Assistant temperature sensor to the
   A/C, so the unit regulates on the actual room temperature

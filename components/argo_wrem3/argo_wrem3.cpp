@@ -1,7 +1,10 @@
 #include "argo_wrem3.h"
+#include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/core/macros.h"
 #include "esphome/core/version.h"
+
+#include <cstring>
 
 namespace esphome {
 namespace argo_wrem3 {
@@ -61,6 +64,11 @@ void ArgoWrem3Climate::dump_config() {
                 this->ifeel_interval_);
   ESP_LOGCONFIG(TAG, "  Heat mode: %s", YESNO(this->supports_heat_));
   ESP_LOGCONFIG(TAG, "  Dry mode: %s", YESNO(this->supports_dry_));
+  if (this->resend_delay_ > 0) {
+    ESP_LOGCONFIG(TAG, "  Confirmation repeat: after %u ms", this->resend_delay_);
+  } else {
+    ESP_LOGCONFIG(TAG, "  Confirmation repeat: disabled");
+  }
   this->dump_traits_(TAG);
 }
 
@@ -121,7 +129,26 @@ void ArgoWrem3Climate::control(const climate::ClimateCall &call) {
     this->preset = *call.get_preset();
 
   this->transmit_state_();
+  this->schedule_resend_();
   this->publish_state();
+}
+
+void ArgoWrem3Climate::schedule_resend_() {
+  if (this->resend_delay_ == 0)
+    return;
+  // Commands always go out immediately; this only arms the one confirmation
+  // repeat. Re-using the same timeout name means every new command replaces a
+  // pending repeat — only the latest state is ever sent twice.
+  this->set_timeout("resend", this->resend_delay_, [this]() {
+    ESP_LOGI(TAG, "Confirmation repeat: re-sending last state");
+    this->transmit_state_();
+  });
+}
+
+void ArgoWrem3Climate::resend_state() {
+  ESP_LOGI(TAG, "Re-sending current state on request");
+  this->transmit_state_();
+  this->schedule_resend_();
 }
 
 void ArgoWrem3Climate::transmit_state_() {
@@ -192,6 +219,12 @@ void ArgoWrem3Climate::transmit_state_() {
 void ArgoWrem3Climate::send_frame_() {
   const uint8_t *state = this->ac_->getRaw();  // also fixes up the checksum
   uint16_t nbytes = this->ac_->getRawByteLength();
+
+  if (nbytes <= sizeof(this->last_tx_frame_)) {
+    memcpy(this->last_tx_frame_, state, nbytes);
+    this->last_tx_len_ = nbytes;
+    this->last_tx_ms_ = millis();
+  }
 
   auto call = this->transmitter_->transmit();
   auto *data = call.get_data();
@@ -266,7 +299,14 @@ bool ArgoWrem3Climate::on_receive(remote_base::RemoteReceiveData data) {
 
   auto msg_type = IRArgoAC_WREM3::getMessageType(bytes, nbytes);
   if (msg_type == argoIrMessageType_t::AC_CONTROL) {
-    ESP_LOGI(TAG, "Received AC_CONTROL frame (original remote or own echo)");
+    if (this->is_own_echo_(bytes, nbytes)) {
+      ESP_LOGD(TAG, "Received own AC_CONTROL echo (ignored)");
+      return true;
+    }
+    ESP_LOGI(TAG, "Received AC_CONTROL frame from the original remote");
+    // The real remote is the freshest source of truth — drop any pending
+    // confirmation repeat so it cannot overwrite what was just set there.
+    this->cancel_timeout("resend");
     this->publish_from_remote_(bytes, nbytes);
   } else {
     ESP_LOGD(TAG, "Received WREM-3 message type %u (ignored)", static_cast<unsigned>(msg_type));
@@ -320,6 +360,16 @@ bool ArgoWrem3Climate::decode_frame_(const remote_base::RawTimings &raw, bool in
     return false;
   *nbytes = bit / 8;
   return true;
+}
+
+bool ArgoWrem3Climate::is_own_echo_(const uint8_t *bytes, uint16_t nbytes) const {
+  if (this->last_tx_len_ == 0 || nbytes != this->last_tx_len_)
+    return false;
+  // An identical frame from the real remote outside this window is treated as
+  // remote input again — worst case the repeat re-sends that same state.
+  if (millis() - this->last_tx_ms_ > 1500)
+    return false;
+  return memcmp(bytes, this->last_tx_frame_, nbytes) == 0;
 }
 
 void ArgoWrem3Climate::publish_from_remote_(const uint8_t *state, uint16_t length) {

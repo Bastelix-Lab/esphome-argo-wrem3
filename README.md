@@ -28,6 +28,10 @@ single-core chips like the ESP32-C3).
   A/C, so the unit regulates on the actual room temperature
 - **State sync (RX)**: decodes commands from the original WREM-3 remote and
   updates the entity state in Home Assistant accordingly
+- **Confirmation repeat**: re-sends the latest state once, a configurable
+  delay after the last command (default 4 s) — compensates for occasionally
+  missed IR commands; a `resend_state()` action for buttons/automations
+  re-sends the current state on demand
 - **Config frames**: send WREM-3 remote parameters from a lambda, e.g. the
   ECO-mode power input limit (P12)
 
@@ -78,8 +82,23 @@ complete configuration for the XIAO IR Mate.
 | `sensor` | no | — | ESPHome sensor used as current temperature and iFeel source |
 | `ifeel` | no | `false` | Enable periodic iFeel room-temperature reports |
 | `ifeel_interval` | no | `150s` | Interval between iFeel reports |
+| `resend_delay` | no | `4s` | Confirmation repeat: re-send the latest state once, this long after the last command from HA. Every new command replaces a pending repeat (only the newest state is repeated); using the original remote cancels it. `0s` disables the feature |
 | `supports_heat` | no | `false` | Expose the heat mode (only for Argo models that support it) |
 | `supports_dry` | no | `false` | Expose the dry mode (only for Argo models that support it) |
+
+### Re-sending the current state
+
+`resend_state()` transmits the current entity state (incl. "off") as a fresh
+frame — useful in automations (`button.press`) to force the unit into a known
+state, or manually from the device page:
+
+```yaml
+button:
+  - platform: template
+    name: "Argo Resend State"
+    on_press:
+      - lambda: id(argo_ac).resend_state();
+```
 
 ### Sending config parameters (e.g. P12)
 
@@ -101,9 +120,10 @@ button:
 - IR is one-way: the A/C never reports back. State sync only works when the
   original remote is used **within line of sight of the IR receiver**.
   Changes made directly on the unit are not picked up.
-- With a receiver configured, the device also hears its **own transmissions**
-  — a `Received AC_CONTROL frame` log line right after sending is the echo
-  and conveniently confirms that both TX and RX work.
+- With a receiver configured, the device also hears its **own transmissions**.
+  These echoes are detected (byte-identical frame within 1.5 s of sending) and
+  logged as `Received own AC_CONTROL echo` on DEBUG level — which conveniently
+  confirms that both TX and RX work.
 - Requires the Arduino framework — ESPHome 2026.x defaults to ESP-IDF, so the
   `esp32:` block must contain `framework: type: arduino` (run
   "Clean Build Files" once after changing it).

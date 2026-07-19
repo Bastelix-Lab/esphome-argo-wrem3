@@ -20,6 +20,7 @@ CONF_IFEEL = "ifeel"
 CONF_IFEEL_INTERVAL = "ifeel_interval"
 CONF_SUPPORTS_HEAT = "supports_heat"
 CONF_SUPPORTS_DRY = "supports_dry"
+CONF_RESEND_DELAY = "resend_delay"
 
 CONFIG_SCHEMA = (
     climate.climate_schema(ArgoWrem3Climate)
@@ -35,6 +36,9 @@ CONFIG_SCHEMA = (
             ): cv.positive_time_period_milliseconds,
             cv.Optional(CONF_SUPPORTS_HEAT, default=False): cv.boolean,
             cv.Optional(CONF_SUPPORTS_DRY, default=False): cv.boolean,
+            cv.Optional(
+                CONF_RESEND_DELAY, default="4s"
+            ): cv.positive_time_period_milliseconds,
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -56,6 +60,7 @@ async def to_code(config):
     cg.add(var.set_ifeel_interval(config[CONF_IFEEL_INTERVAL]))
     cg.add(var.set_supports_heat(config[CONF_SUPPORTS_HEAT]))
     cg.add(var.set_supports_dry(config[CONF_SUPPORTS_DRY]))
+    cg.add(var.set_resend_delay(config[CONF_RESEND_DELAY]))
 
     # v2.9.0 (Jan 2026) is the first release with ESP32 Arduino core 3.x support
     # (the timer API changed; v2.8.6 from 2023 does not build on core 3.x).

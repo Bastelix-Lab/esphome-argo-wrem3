@@ -71,11 +71,21 @@ climate:
     sensor: room_temp
     ifeel: true
     ifeel_interval: 150s
+    # Confirmation repeat: re-send the latest state once, this long after the
+    # last command from HA (helps against missed IR commands). 0s disables it.
+    resend_delay: 4s
     # supports_heat: true   # for units with heat mode (U13: no)
     # supports_dry: true    # for units with dry mode (U13: no)
 
-# One-shot setup action: limit ECO-mode power input to 30 % (parameter P12).
 button:
+  # Re-send the current state (incl. "off") — for automations (button.press)
+  # or manually from the device page, to force the unit into a known state.
+  - platform: template
+    name: "Argo Resend State"
+    on_press:
+      - lambda: id(argo_ac).resend_state();
+
+  # One-shot setup action: limit ECO-mode power input to 30 % (parameter P12).
   - platform: template
     name: "Argo ECO Power Limit 30% (P12)"
     entity_category: config

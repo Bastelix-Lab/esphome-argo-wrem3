@@ -33,6 +33,7 @@ class ArgoWrem3Climate : public climate::Climate,
   void set_ifeel_interval(uint32_t interval_ms) { this->ifeel_interval_ = interval_ms; }
   void set_supports_heat(bool supports_heat) { this->supports_heat_ = supports_heat; }
   void set_supports_dry(bool supports_dry) { this->supports_dry_ = supports_dry; }
+  void set_resend_delay(uint32_t delay_ms) { this->resend_delay_ = delay_ms; }
 
   /// Called by the remote_receiver with every decoded raw IR capture.
   bool on_receive(remote_base::RemoteReceiveData data) override;
@@ -42,6 +43,10 @@ class ArgoWrem3Climate : public climate::Climate,
   void send_config(uint8_t param, uint8_t value);
   /// Send an iFeel temperature report immediately.
   void send_ifeel_now();
+  /// Re-send the current entity state (incl. "off") as a fresh AC_CONTROL
+  /// frame — for template buttons and automations:
+  /// id(my_argo).resend_state();
+  void resend_state();
 
  protected:
   climate::ClimateTraits traits() override;
@@ -49,6 +54,13 @@ class ArgoWrem3Climate : public climate::Climate,
 
   void transmit_state_();
   void send_frame_();
+  /// Schedule the single confirmation repeat of the latest state. Re-arming
+  /// replaces a pending repeat, so only the newest state is ever repeated.
+  void schedule_resend_();
+  /// The receiver also hears everything our own transmitter sends; match
+  /// against the last transmitted frame to tell that echo apart from a real
+  /// remote transmission.
+  bool is_own_echo_(const uint8_t *bytes, uint16_t nbytes) const;
   /// Decode a raw IR capture into Argo frame bytes (LSB-first). Tries the
   /// polarity given by `invert` (receiver modules are usually active-low, but
   /// this keeps us independent of the pin's inverted: setting).
@@ -60,6 +72,10 @@ class ArgoWrem3Climate : public climate::Climate,
   uint32_t ifeel_interval_{150000};
   bool supports_heat_{false};
   bool supports_dry_{false};
+  uint32_t resend_delay_{4000};  // 0 = confirmation repeat disabled
+  uint8_t last_tx_frame_[kArgoStateLength]{};
+  uint16_t last_tx_len_{0};
+  uint32_t last_tx_ms_{0};
   sensor::Sensor *sensor_{nullptr};
 
   IRArgoAC_WREM3 *ac_{nullptr};

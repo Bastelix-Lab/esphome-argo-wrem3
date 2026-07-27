@@ -24,6 +24,14 @@ static const uint32_t ARGO_FREQUENCY = 38000;
 // WREM-3 frames are 2 (iFeel), 4 (config), 6 (AC control) or 9 (timer) bytes.
 static const uint16_t ARGO_MAX_BYTES = kArgoStateLength;
 
+// Minimum spacing between our own transmissions, start-to-start. An
+// AC_CONTROL frame occupies ~130 ms of IR air time; the RMT transmitter is
+// non-blocking, so back-to-back sends (HA scripts/scenes fire climate calls
+// within milliseconds) overlap on the air and the A/C decodes garbage.
+// 300 ms also leaves the receiver enough idle time to close the previous
+// frame's echo capture before the next frame starts.
+static const uint32_t MIN_TX_GAP_MS = 300;
+
 void ArgoWrem3Climate::setup() {
   // The pin is a dummy: begin() is never called, so the library never touches
   // any GPIO. It only serves as the WREM-3 frame encoder/decoder.
@@ -151,7 +159,25 @@ void ArgoWrem3Climate::resend_state() {
   this->schedule_resend_();
 }
 
+bool ArgoWrem3Climate::tx_ready_(const char *slot, std::function<void()> &&retry) {
+  if (this->last_tx_ms_ == 0)
+    return true;
+  const uint32_t since_last = millis() - this->last_tx_ms_;
+  if (since_last >= MIN_TX_GAP_MS)
+    return true;
+  this->set_timeout(slot, MIN_TX_GAP_MS - since_last, std::move(retry));
+  return false;
+}
+
 void ArgoWrem3Climate::transmit_state_() {
+  // A deferred send re-enters here and builds the frame from the state
+  // current at fire time — all climate calls of a burst (script/scene) that
+  // fall inside the gap therefore collapse into one follow-up frame carrying
+  // the final combined state, which is exactly right since every frame
+  // transmits the full state anyway.
+  if (!this->tx_ready_("tx_state", [this]() { this->transmit_state_(); }))
+    return;
+
   this->ac_->setMessageType(argoIrMessageType_t::AC_CONTROL);
   this->ac_->setPower(this->mode != climate::CLIMATE_MODE_OFF);
 
@@ -220,10 +246,13 @@ void ArgoWrem3Climate::send_frame_() {
   const uint8_t *state = this->ac_->getRaw();  // also fixes up the checksum
   uint16_t nbytes = this->ac_->getRawByteLength();
 
-  if (nbytes <= sizeof(this->last_tx_frame_)) {
-    memcpy(this->last_tx_frame_, state, nbytes);
-    this->last_tx_len_ = nbytes;
-    this->last_tx_ms_ = millis();
+  this->last_tx_ms_ = millis();
+  if (nbytes <= sizeof(TxRecord::bytes)) {
+    TxRecord &rec = this->tx_history_[this->tx_history_next_];
+    memcpy(rec.bytes, state, nbytes);
+    rec.len = nbytes;
+    rec.ms = this->last_tx_ms_;
+    this->tx_history_next_ = (this->tx_history_next_ + 1) % (sizeof(this->tx_history_) / sizeof(this->tx_history_[0]));
   }
 
   auto call = this->transmitter_->transmit();
@@ -249,6 +278,8 @@ void ArgoWrem3Climate::send_ifeel_now() {
     ESP_LOGW(TAG, "iFeel report skipped: no room temperature available");
     return;
   }
+  if (!this->tx_ready_("tx_ifeel", [this]() { this->send_ifeel_now(); }))
+    return;
   float temp = this->sensor_->state;
   this->ac_->setMessageType(argoIrMessageType_t::IFEEL_TEMP_REPORT);
   this->ac_->setSensorTemp(static_cast<uint8_t>(roundf(temp)));
@@ -275,6 +306,8 @@ void ArgoWrem3Climate::send_config(uint8_t param, uint8_t value) {
       ESP_LOGW(TAG, "Refusing to set unknown config param P%02u", param);
       return;
   }
+  if (!this->tx_ready_("tx_config", [this, param, value]() { this->send_config(param, value); }))
+    return;
   this->ac_->setMessageType(argoIrMessageType_t::CONFIG_PARAM_SET);
   this->ac_->setConfigEntry(param, value);
   ESP_LOGI(TAG, "Sending config frame: P%02u = %u", param, value);
@@ -363,13 +396,18 @@ bool ArgoWrem3Climate::decode_frame_(const remote_base::RawTimings &raw, bool in
 }
 
 bool ArgoWrem3Climate::is_own_echo_(const uint8_t *bytes, uint16_t nbytes) const {
-  if (this->last_tx_len_ == 0 || nbytes != this->last_tx_len_)
-    return false;
-  // An identical frame from the real remote outside this window is treated as
-  // remote input again — worst case the repeat re-sends that same state.
-  if (millis() - this->last_tx_ms_ > 1500)
-    return false;
-  return memcmp(bytes, this->last_tx_frame_, nbytes) == 0;
+  const uint32_t now = millis();
+  for (const TxRecord &rec : this->tx_history_) {
+    if (rec.len == 0 || rec.len != nbytes)
+      continue;
+    // An identical frame from the real remote outside this window is treated
+    // as remote input again — worst case the repeat re-sends that same state.
+    if (now - rec.ms > 1500)
+      continue;
+    if (memcmp(bytes, rec.bytes, nbytes) == 0)
+      return true;
+  }
+  return false;
 }
 
 void ArgoWrem3Climate::publish_from_remote_(const uint8_t *state, uint16_t length) {

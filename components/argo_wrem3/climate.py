@@ -37,7 +37,7 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_SUPPORTS_HEAT, default=False): cv.boolean,
             cv.Optional(CONF_SUPPORTS_DRY, default=False): cv.boolean,
             cv.Optional(
-                CONF_RESEND_DELAY, default="4s"
+                CONF_RESEND_DELAY, default="3s"
             ): cv.positive_time_period_milliseconds,
         }
     )

@@ -9,6 +9,8 @@
 #include <IRsend.h>
 #include <ir_Argo.h>
 
+#include <functional>
+
 namespace esphome {
 namespace argo_wrem3 {
 
@@ -57,9 +59,15 @@ class ArgoWrem3Climate : public climate::Climate,
   /// Schedule the single confirmation repeat of the latest state. Re-arming
   /// replaces a pending repeat, so only the newest state is ever repeated.
   void schedule_resend_();
+  /// Transmissions collide on the air when triggered back-to-back (an
+  /// AC_CONTROL frame occupies ~130 ms of IR time, and the RMT transmitter is
+  /// non-blocking). Returns true if enough time has passed since the previous
+  /// frame; otherwise schedules `retry` for when the air is free again and
+  /// returns false. Re-arming the same slot replaces a pending retry.
+  bool tx_ready_(const char *slot, std::function<void()> &&retry);
   /// The receiver also hears everything our own transmitter sends; match
-  /// against the last transmitted frame to tell that echo apart from a real
-  /// remote transmission.
+  /// against the recently transmitted frames to tell those echoes apart from
+  /// a real remote transmission.
   bool is_own_echo_(const uint8_t *bytes, uint16_t nbytes) const;
   /// Decode a raw IR capture into Argo frame bytes (LSB-first). Tries the
   /// polarity given by `invert` (receiver modules are usually active-low, but
@@ -72,10 +80,18 @@ class ArgoWrem3Climate : public climate::Climate,
   uint32_t ifeel_interval_{150000};
   bool supports_heat_{false};
   bool supports_dry_{false};
-  uint32_t resend_delay_{4000};  // 0 = confirmation repeat disabled
-  uint8_t last_tx_frame_[kArgoStateLength]{};
-  uint16_t last_tx_len_{0};
-  uint32_t last_tx_ms_{0};
+  uint32_t resend_delay_{3000};  // 0 = confirmation repeat disabled
+  /// Ring buffer of recent transmissions. Echo matching must survive bursts:
+  /// a frame's echo can arrive after a newer frame was already sent, so a
+  /// single "last frame" slot would misread that echo as remote input.
+  struct TxRecord {
+    uint8_t bytes[kArgoStateLength]{};
+    uint16_t len{0};
+    uint32_t ms{0};
+  };
+  TxRecord tx_history_[4];
+  uint8_t tx_history_next_{0};
+  uint32_t last_tx_ms_{0};  // 0 = nothing transmitted yet
   sensor::Sensor *sensor_{nullptr};
 
   IRArgoAC_WREM3 *ac_{nullptr};

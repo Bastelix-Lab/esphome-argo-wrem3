@@ -73,7 +73,7 @@ climate:
     ifeel_interval: 150s
     # Confirmation repeat: re-send the latest state once, this long after the
     # last command from HA (helps against missed IR commands). 0s disables it.
-    resend_delay: 4s
+    resend_delay: 3s
     # supports_heat: true   # for units with heat mode (U13: no)
     # supports_dry: true    # for units with dry mode (U13: no)
 
